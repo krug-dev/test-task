@@ -1,0 +1,795 @@
+{
+  "name": "Telegram ElevenLabs Agent Manager",
+  "nodes": [
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000001",
+      "name": "📩 Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [0, 300],
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "notes": "Receives all incoming Telegram messages"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000002",
+      "name": "🔧 Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Normalise incoming Telegram data for downstream nodes\nconst msg = $input.first().json.message;\n\nreturn [{\n  json: {\n    telegram_id:    msg.from.id,\n    username:       msg.from.username || '',\n    first_name:     msg.from.first_name || '',\n    last_name:      msg.from.last_name || '',\n    chat_id:        msg.chat.id,\n    text:           (msg.text || '').trim(),\n    raw:            msg\n  }\n}];\n"
+      },
+      "notes": "Extracts and normalises user info & message text"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000003",
+      "name": "🗄️ MySQL: Get or Create User",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [440, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT IGNORE INTO telegram_users (telegram_id, username, first_name, last_name) VALUES ({{ $json.telegram_id }}, '{{ $json.username }}', '{{ $json.first_name }}', '{{ $json.last_name }}');\nSELECT * FROM telegram_users WHERE telegram_id = {{ $json.telegram_id }} LIMIT 1;",
+        "additionalFields": {
+          "singleQuery": true
+        }
+      },
+      "notes": "Creates user on first interaction; always returns user row",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000004",
+      "name": "🗄️ MySQL: Get Session",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [660, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.active_agent_id, s.active_db_agent_id FROM user_sessions s WHERE s.user_id = {{ $json.id }};\n-- If no session row exists yet, create one\nINSERT IGNORE INTO user_sessions (user_id) VALUES ({{ $json.id }});\nSELECT s.active_agent_id, s.active_db_agent_id FROM user_sessions s WHERE s.user_id = {{ $json.id }};",
+        "additionalFields": {
+          "singleQuery": true
+        }
+      },
+      "notes": "Lazy-initialises session and returns current selection",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000005",
+      "name": "🔀 Route Command",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [880, 300],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.text.split(' ')[0].toLowerCase() }}",
+        "rules": [
+          { "value2": "/start",     "output": 0 },
+          { "value2": "/agents",    "output": 1 },
+          { "value2": "/select",    "output": 2 },
+          { "value2": "/prompt",    "output": 3 },
+          { "value2": "/welcome",   "output": 4 },
+          { "value2": "/knowledge", "output": 5 }
+        ],
+        "fallbackOutput": 6
+      },
+      "notes": "/start → 0 | /agents → 1 | /select → 2 | /prompt → 3 | /welcome → 4 | /knowledge → 5 | else → 6"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000006",
+      "name": "ℹ️ Send Welcome (/start)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1100, -200],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🤖 *ElevenLabs Agent Manager*\n\nI help you manage your ElevenLabs voice agents from Telegram.\n\n*Commands:*\n`/agents`          – List your agents\n`/select <ID>`     – Select an agent to manage\n`/prompt <text>`   – Update the selected agent's prompt\n`/welcome <text>`  – Update the selected agent's welcome message\n`/knowledge <txt>` – Update the selected agent's knowledge base\n\nSelect an agent with `/select <agent_id>` first!",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Shows available commands",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000007",
+      "name": "🗄️ MySQL: Get User Agents (/agents)",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1100, 0],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT a.agent_id, a.agent_name, a.prompt, a.welcome_message FROM elevenlabs_agents a WHERE a.user_id = {{ $json.id }};",
+        "additionalFields": {}
+      },
+      "notes": "Fetches all agents belonging to the current user",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000008",
+      "name": "📋 Format Agents List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Format agent list into a readable Telegram message\nconst items = $input.all();\n\nif (!items.length || !items[0].json.agent_id) {\n  return [{\n    json: {\n      chat_id: $json.chat_id,\n      text: 'You have no voice agents configured yet.'\n    }\n  }];\n}\n\nconst lines = items.map((item, i) => {\n  const a = item.json;\n  return `${i+1}. *${a.agent_name || 'Unnamed'}* — \\`${a.agent_id}\\``;\n});\n\nreturn [{\n  json: {\n    chat_id: items[0].json.chat_id,\n    text: '*Your Voice Agents:*\\n\\n' + lines.join('\\n') + '\\n\\nUse `/select <agent_id>` to manage an agent.'\n  }\n}];\n"
+      },
+      "notes": "Builds a pretty agent list or 'no agents' fallback"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000009",
+      "name": "📤 Send Agents List",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1540, 0],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Sends the formatted agent list to the user",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000010",
+      "name": "🔧 Parse & Validate Select",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 200],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Parse `/select <agent_id>` and validate format\nconst text  = $json.text;\nconst parts = text.split(' ');\nconst agentId = parts.length > 1 ? parts.slice(1).join(' ').trim() : '';\n\nif (!agentId) {\n  return [{\n    json: {\n      ...$json,\n      error: 'Please provide an agent ID.\\nUsage: `/select <agent_id>`'\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...$json,\n    target_agent_id: agentId\n  }\n}];\n"
+      },
+      "notes": "Extracts agent_id from /select command"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000011",
+      "name": "🗄️ MySQL: Verify Ownership",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1320, 200],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT a.id, a.agent_id, a.agent_name FROM elevenlabs_agents a WHERE a.agent_id = '{{ $json.target_agent_id }}' AND a.user_id = {{ $json.id }} LIMIT 1;",
+        "additionalFields": {}
+      },
+      "notes": "Ensures the requested agent actually belongs to this user (security gate)",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000012",
+      "name": "🔐 Ownership Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 200],
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "a1b2c3d4-1111-4000-8000-000000000012-cond",
+              "leftValue": "={{ $json.agent_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "notes": "If agent not found → reject; else proceed"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000013",
+      "name": "🚫 Ownership Denied",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1760, 140],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "⛔ Agent not found or does not belong to you.\\nUse `/agents` to see your available agents.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Security: user tried to access another user's agent",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000014",
+      "name": "🗄️ MySQL: Update Session",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1760, 260],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE user_sessions SET active_agent_id = '{{ $json.agent_id }}', active_db_agent_id = {{ $json.id }} WHERE user_id = {{ $json.user_id }};",
+        "additionalFields": {}
+      },
+      "notes": "Stores the selected agent as the user's active session",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000015",
+      "name": "✅ Confirm Selection",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1980, 260],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "✅ Agent *{{ $json.agent_name }}* selected.\\n\\nYou can now use:\\n`/prompt <text>` – Update prompt\\n`/welcome <text>` – Update welcome message\\n`/knowledge <txt>` – Update knowledge base",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Confirms agent selection and hints at next actions",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000016",
+      "name": "🔧 Extract Prompt Text (/prompt)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 400],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Extract the prompt text after /prompt\nconst text  = $json.text;\nconst parts = text.split(' ');\nconst promptText = parts.length > 1 ? parts.slice(1).join(' ').trim() : '';\n\nif (!promptText) {\n  return [{\n    json: { ...$json, error: 'Please provide the prompt text.\\nUsage: `/prompt <your prompt here>`' }\n  }];\n}\n\nreturn [{\n  json: { ...$json, new_prompt: promptText }\n}];\n"
+      },
+      "notes": "Extracts the new prompt value from the message"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000017",
+      "name": "🔐 Session Gate (/prompt)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 400],
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "a1b2c3d4-1111-4000-8000-000000000017-cond",
+              "leftValue": "={{ $json.active_agent_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "notes": "Checks user has selected an agent first"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000018",
+      "name": "🚫 No Agent Selected",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1540, 320],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "⚠️ No agent selected.\\nUse `/agents` to list your agents, then `/select <agent_id>`.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Reminds user to select an agent first",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000019",
+      "name": "🌐 ElevenLabs: Update Prompt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1540, 480],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.elevenlabs.io/v1/agents/{{ $json.active_agent_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "prompt",
+              "value": "={{ $json.new_prompt }}"
+            },
+            {
+              "name": "prompt_config",
+              "value": "{\"prompt\": \"{{ $json.new_prompt }}\"}",
+              "parameterType": "json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "notes": "PATCH the agent's prompt via ElevenLabs Conversational AI API",
+      "credentials": {
+        "httpHeaderAuth": "ElevenLabs API Key"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000020",
+      "name": "🗄️ MySQL: Sync Prompt Locally",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1760, 480],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE elevenlabs_agents SET prompt = '{{ $json.new_prompt }}' WHERE agent_id = '{{ $json.active_agent_id }}' AND user_id = {{ $json.id }};",
+        "additionalFields": {}
+      },
+      "notes": "Keeps local DB in sync with ElevenLabs",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000021",
+      "name": "✅ Prompt Updated Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1980, 480],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "✅ Prompt updated successfully.",
+        "additionalFields": {}
+      },
+      "notes": "Confirms prompt update",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000022",
+      "name": "🔧 Extract Welcome Text (/welcome)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 600],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Extract the welcome message text after /welcome\nconst text  = $json.text;\nconst parts = text.split(' ');\nconst welcomeText = parts.length > 1 ? parts.slice(1).join(' ').trim() : '';\n\nif (!welcomeText) {\n  return [{\n    json: { ...$json, error: 'Please provide the welcome message text.\\nUsage: `/welcome <your message>`' }\n  }];\n}\n\nreturn [{\n  json: { ...$json, new_welcome: welcomeText }\n}];\n"
+      },
+      "notes": "Extracts the new welcome (first_message) from the command"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000023",
+      "name": "🔐 Session Gate (/welcome)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 600],
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "a1b2c3d4-1111-4000-8000-000000000023-cond",
+              "leftValue": "={{ $json.active_agent_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "notes": "Checks agent is selected before updating"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000024",
+      "name": "🚫 No Agent (welcome gate)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1540, 520],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "⚠️ No agent selected.\\nUse `/agents` then `/select <agent_id>` first.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Reminds user to select an agent",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000025",
+      "name": "🌐 ElevenLabs: Update Welcome",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1540, 680],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.elevenlabs.io/v1/agents/{{ $json.active_agent_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "first_message",
+              "value": "={{ $json.new_welcome }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "notes": "PATCH the agent's first_message (welcome) via ElevenLabs API",
+      "credentials": {
+        "httpHeaderAuth": "ElevenLabs API Key"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000026",
+      "name": "🗄️ MySQL: Sync Welcome Locally",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1760, 680],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE elevenlabs_agents SET welcome_message = '{{ $json.new_welcome }}' WHERE agent_id = '{{ $json.active_agent_id }}' AND user_id = {{ $json.id }};",
+        "additionalFields": {}
+      },
+      "notes": "Keeps local DB in sync",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000027",
+      "name": "✅ Welcome Updated Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1980, 680],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "✅ Welcome message updated successfully.",
+        "additionalFields": {}
+      },
+      "notes": "Confirms welcome message update",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000028",
+      "name": "🔧 Extract Knowledge (/knowledge)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 800],
+      "parameters": {
+        "language": "javascript",
+        "code": "// Extract knowledge base content after /knowledge\nconst text  = $json.text;\nconst parts = text.split(' ');\nconst knowledgeText = parts.length > 1 ? parts.slice(1).join(' ').trim() : '';\n\nif (!knowledgeText) {\n  return [{\n    json: { ...$json, error: 'Please provide the knowledge content.\\nUsage: `/knowledge <your content>`' }\n  }];\n}\n\nreturn [{\n  json: { ...$json, new_knowledge: knowledgeText }\n}];\n"
+      },
+      "notes": "Extracts knowledge base content from command"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000029",
+      "name": "🔐 Session Gate (/knowledge)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 800],
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "a1b2c3d4-1111-4000-8000-000000000029-cond",
+              "leftValue": "={{ $json.active_agent_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "notes": "Checks agent is selected"
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000030",
+      "name": "🚫 No Agent (knowledge gate)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1540, 720],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "⚠️ No agent selected.\\nUse `/agents` then `/select <agent_id>` first.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Reminds user to select an agent",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000031",
+      "name": "🗄️ MySQL: Store Knowledge Locally",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2,
+      "position": [1540, 880],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO agent_knowledge (agent_id, title, content) VALUES ({{ $json.active_db_agent_id }}, 'Telegram Update {{ $json.telegram_id }}', '{{ $json.new_knowledge }}');",
+        "additionalFields": {}
+      },
+      "notes": "Stores knowledge document locally first",
+      "credentials": {
+        "mySql": "MySQL (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000032",
+      "name": "🌐 ElevenLabs: Sync Knowledge Base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1760, 880],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/agents/{{ $json.active_agent_id }}/knowledge-base",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $json.new_knowledge }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "notes": "Posts new knowledge document to ElevenLabs agent knowledge base",
+      "credentials": {
+        "httpHeaderAuth": "ElevenLabs API Key"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000033",
+      "name": "✅ Knowledge Updated Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1980, 880],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "✅ Knowledge base updated successfully.",
+        "additionalFields": {}
+      },
+      "notes": "Confirms knowledge base update",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000034",
+      "name": "❓ Send Help (default)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1100, 1000],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🤖 *Available Commands:*\n\n`/start`           – Show this help\n`/agents`          – List your agents\n`/select <ID>`     – Select an agent\n`/prompt <text>`   – Update agent prompt\n`/welcome <text>`  – Update agent welcome message\n`/knowledge <txt>` – Update agent knowledge base\n\nFirst select an agent with `/select <agent_id>`, then update its settings.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "notes": "Fallback handler for unrecognised commands",
+      "credentials": {
+        "telegramApi": "Telegram Bot (Automation Test Task)"
+      }
+    },
+    {
+      "id": "a1b2c3d4-1111-4000-8000-000000000100",
+      "name": "📘 Architecture Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {
+        "content": "# Telegram → ElevenLabs Agent Manager (n8n)\n\n## Flow\n1. Telegram Trigger receives user message\n2. Extract & normalise user data\n3. MySQL: Get or Create user\n4. MySQL: Get/create user session\n5. Switch routes by command\n\n## Security\n- Every /select verifies agent ownership via MySQL\n- Every mutation gate-checks active_agent_id from session\n- Agents are scoped to user_id via FK\n\n## Credentials (set in n8n)\n- MySQL (Automation Test Task)\n- Telegram Bot (Automation Test Task)\n- ElevenLabs API Key (HTTP Header Auth)",
+        "height": 320,
+        "width": 480
+      },
+      "notes": "Architecture overview sticky note"
+    }
+  ],
+  "connections": {
+    "📩 Telegram Trigger": {
+      "main": [
+        [{"node": "🔧 Normalize Input", "type": "main", "index": 0}]
+      ]
+    },
+    "🔧 Normalize Input": {
+      "main": [
+        [{"node": "🗄️ MySQL: Get or Create User", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Get or Create User": {
+      "main": [
+        [{"node": "🗄️ MySQL: Get Session", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Get Session": {
+      "main": [
+        [{"node": "🔀 Route Command", "type": "main", "index": 0}]
+      ]
+    },
+    "🔀 Route Command": {
+      "main": [
+        [{"node": "ℹ️ Send Welcome (/start)", "type": "main", "index": 0}],
+        [{"node": "🗄️ MySQL: Get User Agents (/agents)", "type": "main", "index": 0}],
+        [{"node": "🔧 Parse & Validate Select", "type": "main", "index": 0}],
+        [{"node": "🔧 Extract Prompt Text (/prompt)", "type": "main", "index": 0}],
+        [{"node": "🔧 Extract Welcome Text (/welcome)", "type": "main", "index": 0}],
+        [{"node": "🔧 Extract Knowledge (/knowledge)", "type": "main", "index": 0}],
+        [{"node": "❓ Send Help (default)", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Get User Agents (/agents)": {
+      "main": [
+        [{"node": "📋 Format Agents List", "type": "main", "index": 0}]
+      ]
+    },
+    "📋 Format Agents List": {
+      "main": [
+        [{"node": "📤 Send Agents List", "type": "main", "index": 0}]
+      ]
+    },
+    "🔧 Parse & Validate Select": {
+      "main": [
+        [{"node": "🗄️ MySQL: Verify Ownership", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Verify Ownership": {
+      "main": [
+        [{"node": "🔐 Ownership Gate", "type": "main", "index": 0}]
+      ]
+    },
+    "🔐 Ownership Gate": {
+      "main": [
+        [{"node": "🚫 Ownership Denied", "type": "main", "index": 0}],
+        [{"node": "🗄️ MySQL: Update Session", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Update Session": {
+      "main": [
+        [{"node": "✅ Confirm Selection", "type": "main", "index": 0}]
+      ]
+    },
+    "🔧 Extract Prompt Text (/prompt)": {
+      "main": [
+        [{"node": "🔐 Session Gate (/prompt)", "type": "main", "index": 0}]
+      ]
+    },
+    "🔐 Session Gate (/prompt)": {
+      "main": [
+        [{"node": "🚫 No Agent Selected", "type": "main", "index": 0}],
+        [{"node": "🌐 ElevenLabs: Update Prompt", "type": "main", "index": 0}]
+      ]
+    },
+    "🌐 ElevenLabs: Update Prompt": {
+      "main": [
+        [{"node": "🗄️ MySQL: Sync Prompt Locally", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Sync Prompt Locally": {
+      "main": [
+        [{"node": "✅ Prompt Updated Confirmation", "type": "main", "index": 0}]
+      ]
+    },
+    "🔧 Extract Welcome Text (/welcome)": {
+      "main": [
+        [{"node": "🔐 Session Gate (/welcome)", "type": "main", "index": 0}]
+      ]
+    },
+    "🔐 Session Gate (/welcome)": {
+      "main": [
+        [{"node": "🚫 No Agent (welcome gate)", "type": "main", "index": 0}],
+        [{"node": "🌐 ElevenLabs: Update Welcome", "type": "main", "index": 0}]
+      ]
+    },
+    "🌐 ElevenLabs: Update Welcome": {
+      "main": [
+        [{"node": "🗄️ MySQL: Sync Welcome Locally", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Sync Welcome Locally": {
+      "main": [
+        [{"node": "✅ Welcome Updated Confirmation", "type": "main", "index": 0}]
+      ]
+    },
+    "🔧 Extract Knowledge (/knowledge)": {
+      "main": [
+        [{"node": "🔐 Session Gate (/knowledge)", "type": "main", "index": 0}]
+      ]
+    },
+    "🔐 Session Gate (/knowledge)": {
+      "main": [
+        [{"node": "🚫 No Agent (knowledge gate)", "type": "main", "index": 0}],
+        [{"node": "🗄️ MySQL: Store Knowledge Locally", "type": "main", "index": 0}]
+      ]
+    },
+    "🗄️ MySQL: Store Knowledge Locally": {
+      "main": [
+        [{"node": "🌐 ElevenLabs: Sync Knowledge Base", "type": "main", "index": 0}]
+      ]
+    },
+    "🌐 ElevenLabs: Sync Knowledge Base": {
+      "main": [
+        [{"node": "✅ Knowledge Updated Confirmation", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "telegram" },
+    { "name": "elevenlabs" },
+    { "name": "automation" }
+  ]
+}
